@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Codespace AGY Runner</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #2f81f7;
+      --green: #3fb950;
+      --red: #f85149;
+    }
+    * { box-sizing: border-box; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 24px; display: flex; justify-content: center; }
+    .container { width: 100%; max-width: 900px; display: flex; flex-direction: column; gap: 16px; }
+    h1 { font-size: 1.25rem; margin: 0; display: flex; align-items: center; gap: 10px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+    .row { display: flex; gap: 10px; align-items: center; }
+    select, textarea, button {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+      font-size: 0.9rem;
+    }
+    select { flex: 1; }
+    textarea { width: 100%; min-height: 90px; resize: vertical; line-height: 1.4; }
+    button { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.secondary { background: transparent; border-color: var(--border); color: var(--text); }
+    .terminal {
+      background: #010409;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px;
+      min-height: 360px;
+      max-height: 65vh;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-size: 0.85rem;
+      line-height: 1.5;
+    }
+    .log-status { color: var(--muted); font-style: italic; }
+    .log-step { color: var(--accent); margin-top: 6px; }
+    .log-result { color: var(--text); margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
+    .log-err { color: var(--red); }
+    .log-done { color: var(--green); margin-top: 10px; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>⚡ GitHub Codespace × Antigravity CLI (<code>agy</code>)</h1>
+
+    <div class="card">
+      <div class="row">
+        <select id="codespaceSelect">
+          <option value="">Loading Codespaces...</option>
+        </select>
+        <button class="secondary" id="refreshBtn" type="button">Refresh</button>
+      </div>
+
+      <textarea id="promptInput" placeholder="Enter an agy prompt to execute inside the Codespace (e.g., 'Inspect the repository, run tests, and fix any failing specs')..."></textarea>
+
+      <div class="row" style="justify-content: space-between;">
+        <span id="repoHint" style="color: var(--muted); font-size: 0.8rem;">Target directory: /workspaces</span>
+        <div class="row">
+          <button class="secondary" id="stopBtn" type="button" disabled>Stop</button>
+          <button id="runBtn" type="button">Run agy Command</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="terminal" id="terminal">Ready. Select a Codespace and run a prompt.</div>
+  </div>
+
+  <script>
+    const codespaceSelect = document.getElementById('codespaceSelect');
+    const refreshBtn = document.getElementById('refreshBtn');
+    const promptInput = document.getElementById('promptInput');
+    const runBtn = document.getElementById('runBtn');
+    const stopBtn = document.getElementById('stopBtn');
+    const terminal = document.getElementById('terminal');
+    const repoHint = document.getElementById('repoHint');
+
+    let codespaces = [];
+    let eventSource = null;
+
+    function appendLog(text, className = '') {
+      const div = document.createElement('div');
+      if (className) div.className = className;
+      div.textContent = text;
+      terminal.appendChild(div);
+      terminal.scrollTop = terminal.scrollHeight;
+    }
+
+    async function loadCodespaces() {
+      codespaceSelect.innerHTML = '<option value="">Loading Codespaces...</option>';
+      try {
+        const res = await fetch('/api/codespaces');
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.details || data.error);
+
+        codespaces = data;
+        if (!codespaces.length) {
+          codespaceSelect.innerHTML = '<option value="">No Codespaces found</option>';
+          return;
+        }
+
+        codespaceSelect.innerHTML = codespaces.map(cs =>
+          `<option value="${cs.name}" data-repo="${cs.repository}">
+            ${cs.displayName || cs.name} (${cs.repository}) — [${cs.state}]
+          </option>`
+        ).join('');
+        updateRepoHint();
+      } catch (err) {
+        codespaceSelect.innerHTML = '<option value="">Error loading Codespaces</option>';
+        terminal.innerHTML = '';
+        appendLog(`Error: ${err.message}`, 'log-err');
+      }
+    }
+
+    function updateRepoHint() {
+      const opt = codespaceSelect.selectedOptions[0];
+      const repo = opt?.dataset?.repo;
+      const folder = repo ? repo.split('/').pop() : '';
+      repoHint.textContent = `Target directory: /workspaces${folder ? '/' + folder : ''}`;
+    }
+
+    codespaceSelect.addEventListener('change', updateRepoHint);
+    refreshBtn.addEventListener('click', loadCodespaces);
+
+    runBtn.addEventListener('click', () => {
+      const codespace = codespaceSelect.value;
+      const opt = codespaceSelect.selectedOptions[0];
+      const repo = opt?.dataset?.repo || '';
+      const prompt = promptInput.value.trim();
+
+      if (!codespace || !prompt) {
+        alert('Please select a Codespace and enter a prompt.');
+        return;
+      }
+
+      terminal.innerHTML = '';
+      runBtn.disabled = true;
+      stopBtn.disabled = false;
+
+      const params = new URLSearchParams({ codespace, repo, prompt });
+      eventSource = new EventSource(`/api/run?${params.toString()}`);
+
+      eventSource.onmessage = (e) => {
+        const { type, payload } = JSON.parse(e.data);
+
+        if (type === 'status') {
+          appendLog(`[system] ${payload}`, 'log-status');
+        } else if (type === 'agy_event') {
+          if (payload.type === 'step_update') {
+            appendLog(`▸ ${payload.message || JSON.stringify(payload)}`, 'log-step');
+          } else if (payload.type === 'result') {
+            appendLog(payload.response || payload.output || JSON.stringify(payload, null, 2), 'log-result');
+          } else {
+            appendLog(JSON.stringify(payload), 'log-status');
+          }
+        } else if (type === 'raw') {
+          appendLog(payload);
+        } else if (type === 'stderr') {
+          appendLog(payload, 'log-err');
+        } else if (type === 'done') {
+          appendLog(`\n[Finished with exit code ${payload.exitCode}]`, 'log-done');
+          cleanup();
+        }
+      };
+
+      eventSource.onerror = () => {
+        appendLog('\n[Connection closed]', 'log-err');
+        cleanup();
+      };
+    });
+
+    stopBtn.addEventListener('click', () => {
+      appendLog('\n[Aborted by user]', 'log-err');
+      cleanup();
+    });
+
+    function cleanup() {
+      if (eventSource) {
+        eventSource.close();
+        eventSource = null;
+      }
+      runBtn.disabled = false;
+      stopBtn.disabled = true;
+    }
+
+    loadCodespaces();
+  </script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+{
+  "name": "Antigravity CLI Enabled Environment",
+  "image": "mcr.microsoft.com/devcontainers/universal:2",
+  "postCreateCommand": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+  "remoteEnv": {
+    "PATH": "${containerEnv:PATH}:/home/codespace/.local/bin:/root/.local/bin"
+  }
+}
