@@ -395,14 +395,19 @@
         if (!res.ok) throw new Error(data.details || data.error);
 
         const changedLines = data.status ? data.status.split('\n').filter(Boolean) : [];
+        const ahead = data.ahead || 0;
         const branchLabel = data.branch || 'unknown';
+        const parts = [branchLabel];
         if (changedLines.length) {
-          gitBranchBadge.textContent = `${branchLabel} · ${changedLines.length} file${changedLines.length === 1 ? '' : 's'} changed`;
-          gitBranchBadge.className = 'badge dirty';
+          parts.push(`${changedLines.length} file${changedLines.length === 1 ? '' : 's'} changed`);
         } else {
-          gitBranchBadge.textContent = `${branchLabel} · Clean`;
-          gitBranchBadge.className = 'badge clean';
+          parts.push('Clean');
         }
+        if (ahead > 0) {
+          parts.push(`${ahead} unpushed`);
+        }
+        gitBranchBadge.textContent = parts.join(' · ');
+        gitBranchBadge.className = changedLines.length || ahead > 0 ? 'badge dirty' : 'badge clean';
 
         lastDiffText = [
           data.status ? `# Changed files\n${data.status}` : '# Working tree clean',

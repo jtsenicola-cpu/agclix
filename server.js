@@ -58,6 +58,7 @@ function formatExecError(err) {
   return [err.stdout, err.stderr, err.message]
     .map((s) => (s || '').trim())
     .filter(Boolean)
+    .map((s) => s.replace(/AUTHORIZATION:\s*basic\s+[A-Za-z0-9+/=]+/gi, 'AUTHORIZATION: basic [REDACTED]'))
     .filter((v, i, arr) => arr.indexOf(v) === i)
     .join('\n');
 }
@@ -195,6 +196,8 @@ app.get('/api/git/status', async (req, res) => {
     `echo "${sep}"`,
     `git status --short 2>/dev/null || echo ""`,
     `echo "${sep}"`,
+    `git rev-list --count @{u}..HEAD 2>/dev/null || echo "0"`,
+    `echo "${sep}"`,
     `git diff --stat 2>/dev/null || echo ""`,
     `echo "${sep}"`,
     `git diff 2>/dev/null | head -c 100000 || echo ""`
@@ -202,8 +205,11 @@ app.get('/api/git/status', async (req, res) => {
 
   try {
     const { stdout } = await execInCodespace(codespace, remoteCmd);
-    const [branch = '', status = '', stat = '', diff = ''] = stdout.split(sep).map((s) => s.trim());
-    res.json({ branch, status, stat, diff });
+    const [branch = '', status = '', aheadRaw = '0', stat = '', diff = ''] = stdout
+      .split(sep)
+      .map((s) => s.trim());
+    const ahead = parseInt(aheadRaw, 10) || 0;
+    res.json({ branch, status, ahead, stat, diff });
   } catch (err) {
     res.status(500).json({
       error: 'Failed to read git status from Codespace.',
@@ -244,6 +250,15 @@ app.post('/api/git/push', async (req, res) => {
   const commitMsg = (message && message.trim()) || 'Update via agy';
   const msgB64 = Buffer.from(commitMsg, 'utf8').toString('base64');
 
+  const ghToken = process.env.GH_TOKEN || '';
+  const pushFlags = ghToken
+    ? `-c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${Buffer.from(`x-access-token:${ghToken}`, 'utf8').toString('base64')}"`
+    : '';
+
+  const pushCmd = pushFlags
+    ? `if git rev-parse --abbrev-ref --symbolic-full-name @{u} >/dev/null 2>&1; then GIT_TERMINAL_PROMPT=0 git push 2>&1 || GIT_TERMINAL_PROMPT=0 git ${pushFlags} push 2>&1; else GIT_TERMINAL_PROMPT=0 git push -u origin HEAD 2>&1 || GIT_TERMINAL_PROMPT=0 git ${pushFlags} push -u origin HEAD 2>&1; fi`
+    : `if git rev-parse --abbrev-ref --symbolic-full-name @{u} >/dev/null 2>&1; then GIT_TERMINAL_PROMPT=0 git push 2>&1; else GIT_TERMINAL_PROMPT=0 git push -u origin HEAD 2>&1; fi`;
+
   const remoteCmd = [
     `{ cd "${targetDir}" 2>/dev/null || cd /workspaces; }`,
     `COMMIT_MSG=$(echo "${msgB64}" | base64 -d)`,
@@ -251,7 +266,7 @@ app.post('/api/git/push', async (req, res) => {
     `GIT_EMAIL=$(git config user.email || echo "\${GITHUB_USER:-agy}@users.noreply.github.com")`,
     `git add -A 2>&1`,
     `if ! git diff --cached --quiet; then git -c user.name="$GIT_USER" -c user.email="$GIT_EMAIL" commit -m "$COMMIT_MSG" 2>&1; else echo "No new changes to commit."; fi`,
-    `if git rev-parse --abbrev-ref --symbolic-full-name @{u} >/dev/null 2>&1; then git push 2>&1; else git push -u origin HEAD 2>&1; fi`
+    pushCmd
   ].join(' && ');
 
   try {
