@@ -49,9 +49,31 @@ app.get('/api/codespaces', async (req, res) => {
   }
 });
 
+function getTargetDir(repo) {
+  const repoFolder = repo ? repo.split('/').pop().replace(/[^a-zA-Z0-9._-]/g, '') : '';
+  return repoFolder ? `/workspaces/${repoFolder}` : '/workspaces';
+}
+
+async function execInCodespace(codespace, remoteCmd) {
+  return execFileAsync(
+    'gh',
+    [
+      'codespace',
+      'ssh',
+      '-c',
+      codespace,
+      '--',
+      '-o',
+      'StrictHostKeyChecking=no',
+      remoteCmd
+    ],
+    { maxBuffer: 5 * 1024 * 1024 }
+  );
+}
+
 // 2. Stream `agy` execution over SSE
 app.get('/api/run', (req, res) => {
-  const { codespace, repo, prompt } = req.query;
+  const { codespace, repo, prompt, pull = 'true', permissionMode = 'full' } = req.query;
 
   if (!codespace || !prompt) {
     return res.status(400).json({ error: 'Missing required parameters: codespace and prompt' });
@@ -72,16 +94,28 @@ app.get('/api/run', (req, res) => {
     res.write(': ping\n\n');
   }, 10000);
 
-  const repoFolder = repo ? repo.split('/').pop() : '';
-  const targetDir = repoFolder ? `/workspaces/${repoFolder}` : '/workspaces';
+  const targetDir = getTargetDir(repo);
   const promptB64 = Buffer.from(prompt, 'utf8').toString('base64');
+  const agyModeFlag =
+    permissionMode === 'accept-edits' ? '--mode=accept-edits' : '--dangerously-skip-permissions';
 
-  const remoteCmd = [
+  const cmdParts = [
     `export PATH="$PATH:$HOME/.local/bin:/usr/local/bin"`,
-    `cd "${targetDir}" 2>/dev/null || cd /workspaces`,
+    `{ cd "${targetDir}" 2>/dev/null || cd /workspaces; }`
+  ];
+
+  if (pull === 'true') {
+    cmdParts.push(
+      `if [ -d .git ]; then echo "[git] Pulling latest changes..." && git pull --ff-only 2>&1 || echo "[git] Pull skipped (local changes or diverged branch)"; fi`
+    );
+  }
+
+  cmdParts.push(
     `PROMPT_TEXT=$(echo "${promptB64}" | base64 -d)`,
-    `agy -p "$PROMPT_TEXT" --mode=auto --output-format stream-json`
-  ].join(' && ');
+    `agy -p "$PROMPT_TEXT" ${agyModeFlag} --output-format stream-json`
+  );
+
+  const remoteCmd = cmdParts.join(' && ');
 
   sendEvent('status', `Connecting to ${codespace} (waking container if stopped)...`);
 
@@ -93,7 +127,7 @@ app.get('/api/run', (req, res) => {
     '--',
     '-o',
     'StrictHostKeyChecking=no',
-    '-t',
+    '-T',
     remoteCmd
   ]);
 
@@ -136,6 +170,89 @@ app.get('/api/run', (req, res) => {
       sshProc.kill();
     }
   });
+});
+
+// 3. Git status & diff inside Codespace
+app.get('/api/git/status', async (req, res) => {
+  const { codespace, repo } = req.query;
+  if (!codespace) {
+    return res.status(400).json({ error: 'Missing required parameter: codespace' });
+  }
+
+  const targetDir = getTargetDir(repo);
+  const sep = '__AGCLIX_SEP__';
+  const remoteCmd = [
+    `cd "${targetDir}" 2>/dev/null || cd /workspaces`,
+    `git rev-parse --abbrev-ref HEAD 2>/dev/null || echo ""`,
+    `echo "${sep}"`,
+    `git status --short 2>/dev/null || echo ""`,
+    `echo "${sep}"`,
+    `git diff --stat 2>/dev/null || echo ""`,
+    `echo "${sep}"`,
+    `git diff 2>/dev/null | head -c 100000 || echo ""`
+  ].join(' ; ');
+
+  try {
+    const { stdout } = await execInCodespace(codespace, remoteCmd);
+    const [branch = '', status = '', stat = '', diff = ''] = stdout.split(sep).map((s) => s.trim());
+    res.json({ branch, status, stat, diff });
+  } catch (err) {
+    res.status(500).json({
+      error: 'Failed to read git status from Codespace.',
+      details: err.stderr || err.message
+    });
+  }
+});
+
+// 4. Git pull inside Codespace
+app.post('/api/git/pull', async (req, res) => {
+  const { codespace, repo } = req.body || {};
+  if (!codespace) {
+    return res.status(400).json({ error: 'Missing required parameter: codespace' });
+  }
+
+  const targetDir = getTargetDir(repo);
+  const remoteCmd = `{ cd "${targetDir}" 2>/dev/null || cd /workspaces; } && git pull --ff-only`;
+
+  try {
+    const { stdout, stderr } = await execInCodespace(codespace, remoteCmd);
+    res.json({ output: (stdout || stderr || 'Already up to date.').trim() });
+  } catch (err) {
+    res.status(500).json({
+      error: 'Git pull failed.',
+      details: (err.stderr || err.stdout || err.message).trim()
+    });
+  }
+});
+
+// 5. Git commit & push inside Codespace
+app.post('/api/git/push', async (req, res) => {
+  const { codespace, repo, message } = req.body || {};
+  if (!codespace) {
+    return res.status(400).json({ error: 'Missing required parameter: codespace' });
+  }
+
+  const targetDir = getTargetDir(repo);
+  const commitMsg = (message && message.trim()) || 'Update via agy';
+  const msgB64 = Buffer.from(commitMsg, 'utf8').toString('base64');
+
+  const remoteCmd = [
+    `{ cd "${targetDir}" 2>/dev/null || cd /workspaces; }`,
+    `COMMIT_MSG=$(echo "${msgB64}" | base64 -d)`,
+    `git add -A`,
+    `if ! git diff --cached --quiet; then git commit -m "$COMMIT_MSG"; else echo "No new changes to commit."; fi`,
+    `{ git push 2>&1 || git push -u origin HEAD 2>&1; }`
+  ].join(' && ');
+
+  try {
+    const { stdout, stderr } = await execInCodespace(codespace, remoteCmd);
+    res.json({ output: [stdout, stderr].filter(Boolean).join('\n').trim() || 'Pushed successfully.' });
+  } catch (err) {
+    res.status(500).json({
+      error: 'Git commit/push failed.',
+      details: (err.stderr || err.stdout || err.message).trim()
+    });
+  }
 });
 
 const PORT = process.env.PORT || 3000;

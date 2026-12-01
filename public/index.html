@@ -21,7 +21,7 @@
     h1 { font-size: 1.25rem; margin: 0; display: flex; align-items: center; gap: 10px; }
     .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
     .row { display: flex; gap: 10px; align-items: center; }
-    select, textarea, button {
+    select, textarea, input[type="text"], button {
       background: var(--bg);
       color: var(--text);
       border: 1px solid var(--border);
@@ -30,10 +30,36 @@
       font-size: 0.9rem;
     }
     select { flex: 1; }
+    select.compact { flex: 0 0 auto; padding: 6px 10px; font-size: 0.8rem; }
+    input[type="text"] { flex: 1; }
     textarea { width: 100%; min-height: 90px; resize: vertical; line-height: 1.4; }
     button { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
     button.secondary { background: transparent; border-color: var(--border); color: var(--text); }
+    button.success { background: #238636; border-color: #2ea043; color: #fff; }
+    button.small { padding: 6px 10px; font-size: 0.8rem; }
+    label.check { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; color: var(--muted); cursor: pointer; user-select: none; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; border: 1px solid var(--border); color: var(--muted); }
+    .badge.dirty { color: #d29922; border-color: #9e6a03; }
+    .badge.clean { color: var(--green); border-color: #238636; }
+    .diff-box {
+      display: none;
+      background: #010409;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 12px;
+      max-height: 320px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-size: 0.8rem;
+      line-height: 1.45;
+      color: var(--muted);
+    }
+    .diff-box.open { display: block; }
+    .git-msg { font-size: 0.8rem; color: var(--muted); white-space: pre-wrap; }
+    .git-msg.ok { color: var(--green); }
+    .git-msg.err { color: var(--red); }
     .terminal {
       background: #010409;
       border: 1px solid var(--border);
@@ -49,7 +75,8 @@
     }
     .log-status { color: var(--muted); font-style: italic; }
     .log-step { color: var(--accent); margin-top: 6px; }
-    .log-result { color: var(--text); margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
+    .log-response { color: var(--text); margin-top: 8px; }
+    .log-meta { color: var(--muted); font-size: 0.8rem; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
     .log-err { color: var(--red); }
     .log-done { color: var(--green); margin-top: 10px; font-weight: bold; }
   </style>
@@ -66,10 +93,20 @@
         <button class="secondary" id="refreshBtn" type="button">Refresh</button>
       </div>
 
-      <textarea id="promptInput" placeholder="Enter an agy prompt to execute inside the Codespace (e.g., 'Inspect the repository, run tests, and fix any failing specs')..."></textarea>
+      <textarea id="promptInput" placeholder="Enter an agy prompt to execute inside the Codespace (Ctrl+Enter to run)..."></textarea>
 
-      <div class="row" style="justify-content: space-between;">
-        <span id="repoHint" style="color: var(--muted); font-size: 0.8rem;">Target directory: /workspaces</span>
+      <div class="row" style="justify-content: space-between; flex-wrap: wrap;">
+        <div class="row" style="flex-wrap: wrap; gap: 12px;">
+          <span id="repoHint" style="color: var(--muted); font-size: 0.8rem;">Target directory: /workspaces</span>
+          <label class="check" title="Run git pull --ff-only before agy starts">
+            <input type="checkbox" id="autoPullCheck" checked />
+            Auto git pull
+          </label>
+          <select id="permissionSelect" class="compact" title="agy headless permission mode">
+            <option value="full">Permissions: Full (Codespace)</option>
+            <option value="accept-edits">Permissions: Accept edits only</option>
+          </select>
+        </div>
         <div class="row">
           <button class="secondary" id="stopBtn" type="button" disabled>Stop</button>
           <button id="runBtn" type="button">Run agy Command</button>
@@ -78,19 +115,53 @@
     </div>
 
     <div class="terminal" id="terminal">Ready. Select a Codespace and run a prompt.</div>
+
+    <div class="card" id="gitCard">
+      <div class="row" style="justify-content: space-between; flex-wrap: wrap;">
+        <div class="row">
+          <strong style="font-size: 0.9rem;">Git Sync</strong>
+          <span class="badge" id="gitBranchBadge">No status yet</span>
+        </div>
+        <div class="row">
+          <button class="secondary small" id="gitStatusBtn" type="button">Check Status</button>
+          <button class="secondary small" id="gitPullBtn" type="button">Pull</button>
+          <button class="secondary small" id="gitDiffBtn" type="button">View Diff</button>
+        </div>
+      </div>
+
+      <div class="diff-box" id="gitDiffBox"></div>
+
+      <div class="row">
+        <input type="text" id="commitMsgInput" placeholder="Commit message (default: Update via agy)" />
+        <button class="success" id="gitPushBtn" type="button">Commit &amp; Push</button>
+      </div>
+      <div class="git-msg" id="gitMsg"></div>
+    </div>
   </div>
 
   <script>
     const codespaceSelect = document.getElementById('codespaceSelect');
     const refreshBtn = document.getElementById('refreshBtn');
     const promptInput = document.getElementById('promptInput');
+    const autoPullCheck = document.getElementById('autoPullCheck');
+    const permissionSelect = document.getElementById('permissionSelect');
     const runBtn = document.getElementById('runBtn');
     const stopBtn = document.getElementById('stopBtn');
     const terminal = document.getElementById('terminal');
     const repoHint = document.getElementById('repoHint');
 
+    const gitBranchBadge = document.getElementById('gitBranchBadge');
+    const gitStatusBtn = document.getElementById('gitStatusBtn');
+    const gitPullBtn = document.getElementById('gitPullBtn');
+    const gitDiffBtn = document.getElementById('gitDiffBtn');
+    const gitDiffBox = document.getElementById('gitDiffBox');
+    const commitMsgInput = document.getElementById('commitMsgInput');
+    const gitPushBtn = document.getElementById('gitPushBtn');
+    const gitMsg = document.getElementById('gitMsg');
+
     let codespaces = [];
     let eventSource = null;
+    let lastDiffText = '';
 
     function appendLog(text, className = '') {
       const div = document.createElement('div');
@@ -131,6 +202,12 @@
       const repo = opt?.dataset?.repo;
       const folder = repo ? repo.split('/').pop() : '';
       repoHint.textContent = `Target directory: /workspaces${folder ? '/' + folder : ''}`;
+      lastDiffText = '';
+      gitBranchBadge.textContent = 'No status yet';
+      gitBranchBadge.className = 'badge';
+      gitDiffBox.classList.remove('open');
+      gitDiffBtn.textContent = 'View Diff';
+      setGitMessage('');
     }
 
     codespaceSelect.addEventListener('change', updateRepoHint);
@@ -151,7 +228,95 @@
       runBtn.disabled = true;
       stopBtn.disabled = false;
 
-      const params = new URLSearchParams({ codespace, repo, prompt });
+      const responseEls = new Map();
+      const loggedSteps = new Set();
+      let streamedAnyResponse = false;
+
+      function appendResponseDelta(stepIndex, delta) {
+        if (!delta) return;
+        let el = responseEls.get(stepIndex);
+        if (!el) {
+          el = document.createElement('div');
+          el.className = 'log-response';
+          terminal.appendChild(el);
+          responseEls.set(stepIndex, el);
+        }
+        el.textContent += delta;
+        streamedAnyResponse = true;
+        terminal.scrollTop = terminal.scrollHeight;
+      }
+
+      function handleAgyEvent(payload) {
+        const eventType = payload.event || payload.type;
+
+        if (eventType === 'init') {
+          const info = payload.init || {};
+          const parts = [];
+          if (info.cwd) parts.push(`cwd: ${info.cwd}`);
+          if (info.permission_mode) parts.push(`mode: ${info.permission_mode}`);
+          appendLog(`[init] ${parts.join(' · ') || 'session started'}`, 'log-status');
+          return;
+        }
+
+        if (eventType === 'step_update') {
+          const step = payload.step_update || payload;
+          const stepType = step.step_type;
+
+          if (stepType === 'user_input') return;
+
+          if (stepType === 'agent_response') {
+            appendResponseDelta(step.step_index ?? 'default', step.text_delta);
+            return;
+          }
+
+          if (step.text_delta) {
+            appendResponseDelta(step.step_index ?? 'default', step.text_delta);
+            return;
+          }
+
+          const stepKey = `${step.step_index}:${stepType}:${step.state}`;
+          if (!loggedSteps.has(stepKey)) {
+            loggedSteps.add(stepKey);
+            const label = step.tool_name || step.name || stepType || 'step';
+            const detail = step.message || (step.state ? `[${step.state}]` : '');
+            appendLog(`▸ ${label}${detail ? ' ' + detail : ''}`, 'log-step');
+          }
+          return;
+        }
+
+        if (eventType === 'result') {
+          const res = payload.result || payload;
+          if (!streamedAnyResponse && (res.response || res.output)) {
+            appendLog(res.response || res.output, 'log-response');
+          }
+
+          const meta = [];
+          if (res.status) meta.push(res.status);
+          if (typeof res.duration_seconds === 'number') meta.push(`${res.duration_seconds.toFixed(1)}s`);
+          if (typeof res.num_turns === 'number') meta.push(`${res.num_turns} turn${res.num_turns === 1 ? '' : 's'}`);
+          if (res.usage?.total_tokens != null) meta.push(`${res.usage.total_tokens.toLocaleString()} tokens`);
+          if (meta.length) {
+            appendLog(meta.join(' · '), 'log-meta');
+          }
+          return;
+        }
+
+        if (eventType === 'error') {
+          const errMsg = payload.error?.message || payload.message || JSON.stringify(payload);
+          appendLog(`[error] ${errMsg}`, 'log-err');
+          return;
+        }
+
+        appendLog(JSON.stringify(payload), 'log-status');
+      }
+
+      const params = new URLSearchParams({
+        codespace,
+        repo,
+        prompt,
+        pull: autoPullCheck.checked ? 'true' : 'false',
+        permissionMode: permissionSelect.value
+      });
       eventSource = new EventSource(`/api/run?${params.toString()}`);
 
       eventSource.onmessage = (e) => {
@@ -160,13 +325,7 @@
         if (type === 'status') {
           appendLog(`[system] ${payload}`, 'log-status');
         } else if (type === 'agy_event') {
-          if (payload.type === 'step_update') {
-            appendLog(`▸ ${payload.message || JSON.stringify(payload)}`, 'log-step');
-          } else if (payload.type === 'result') {
-            appendLog(payload.response || payload.output || JSON.stringify(payload, null, 2), 'log-result');
-          } else {
-            appendLog(JSON.stringify(payload), 'log-status');
-          }
+          handleAgyEvent(payload);
         } else if (type === 'raw') {
           appendLog(payload);
         } else if (type === 'stderr') {
@@ -174,6 +333,7 @@
         } else if (type === 'done') {
           appendLog(`\n[Finished with exit code ${payload.exitCode}]`, 'log-done');
           cleanup();
+          refreshGitStatus(true);
         }
       };
 
@@ -181,6 +341,13 @@
         appendLog('\n[Connection closed]', 'log-err');
         cleanup();
       };
+    });
+
+    promptInput.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !runBtn.disabled) {
+        e.preventDefault();
+        runBtn.click();
+      }
     });
 
     stopBtn.addEventListener('click', () => {
@@ -196,6 +363,129 @@
       runBtn.disabled = false;
       stopBtn.disabled = true;
     }
+
+    function getSelectedTarget() {
+      const codespace = codespaceSelect.value;
+      const opt = codespaceSelect.selectedOptions[0];
+      const repo = opt?.dataset?.repo || '';
+      return { codespace, repo };
+    }
+
+    function setGitBusy(busy) {
+      gitStatusBtn.disabled = busy;
+      gitPullBtn.disabled = busy;
+      gitPushBtn.disabled = busy;
+    }
+
+    function setGitMessage(text, kind = '') {
+      gitMsg.textContent = text;
+      gitMsg.className = `git-msg${kind ? ' ' + kind : ''}`;
+    }
+
+    async function refreshGitStatus(silent = false) {
+      const { codespace, repo } = getSelectedTarget();
+      if (!codespace) return;
+
+      setGitBusy(true);
+      if (!silent) setGitMessage('Checking git status...');
+      try {
+        const params = new URLSearchParams({ codespace, repo });
+        const res = await fetch(`/api/git/status?${params.toString()}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.details || data.error);
+
+        const changedLines = data.status ? data.status.split('\n').filter(Boolean) : [];
+        const branchLabel = data.branch || 'unknown';
+        if (changedLines.length) {
+          gitBranchBadge.textContent = `${branchLabel} · ${changedLines.length} file${changedLines.length === 1 ? '' : 's'} changed`;
+          gitBranchBadge.className = 'badge dirty';
+        } else {
+          gitBranchBadge.textContent = `${branchLabel} · Clean`;
+          gitBranchBadge.className = 'badge clean';
+        }
+
+        lastDiffText = [
+          data.status ? `# Changed files\n${data.status}` : '# Working tree clean',
+          data.stat ? `\n# Diff stat\n${data.stat}` : '',
+          data.diff ? `\n# Diff\n${data.diff}` : ''
+        ].filter(Boolean).join('\n');
+
+        if (gitDiffBox.classList.contains('open')) {
+          gitDiffBox.textContent = lastDiffText;
+        }
+        if (!silent) setGitMessage('');
+      } catch (err) {
+        gitBranchBadge.textContent = 'Status unavailable';
+        gitBranchBadge.className = 'badge';
+        if (!silent) setGitMessage(err.message, 'err');
+      } finally {
+        setGitBusy(false);
+      }
+    }
+
+    gitStatusBtn.addEventListener('click', () => refreshGitStatus(false));
+
+    gitDiffBtn.addEventListener('click', async () => {
+      if (gitDiffBox.classList.contains('open')) {
+        gitDiffBox.classList.remove('open');
+        gitDiffBtn.textContent = 'View Diff';
+        return;
+      }
+      if (!lastDiffText) {
+        await refreshGitStatus(false);
+      }
+      gitDiffBox.textContent = lastDiffText || 'No diff available.';
+      gitDiffBox.classList.add('open');
+      gitDiffBtn.textContent = 'Hide Diff';
+    });
+
+    gitPullBtn.addEventListener('click', async () => {
+      const { codespace, repo } = getSelectedTarget();
+      if (!codespace) return alert('Select a Codespace first.');
+
+      setGitBusy(true);
+      setGitMessage('Pulling latest changes...');
+      try {
+        const res = await fetch('/api/git/pull', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ codespace, repo })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.details || data.error);
+        setGitMessage(data.output, 'ok');
+        await refreshGitStatus(true);
+      } catch (err) {
+        setGitMessage(err.message, 'err');
+      } finally {
+        setGitBusy(false);
+      }
+    });
+
+    gitPushBtn.addEventListener('click', async () => {
+      const { codespace, repo } = getSelectedTarget();
+      if (!codespace) return alert('Select a Codespace first.');
+
+      const message = commitMsgInput.value.trim() || 'Update via agy';
+      setGitBusy(true);
+      setGitMessage('Staging, committing, and pushing...');
+      try {
+        const res = await fetch('/api/git/push', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ codespace, repo, message })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.details || data.error);
+        commitMsgInput.value = '';
+        setGitMessage(data.output, 'ok');
+        await refreshGitStatus(true);
+      } catch (err) {
+        setGitMessage(err.message, 'err');
+      } finally {
+        setGitBusy(false);
+      }
+    });
 
     loadCodespaces();
   </script>
