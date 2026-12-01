@@ -54,6 +54,14 @@ function getTargetDir(repo) {
   return repoFolder ? `/workspaces/${repoFolder}` : '/workspaces';
 }
 
+function formatExecError(err) {
+  return [err.stdout, err.stderr, err.message]
+    .map((s) => (s || '').trim())
+    .filter(Boolean)
+    .filter((v, i, arr) => arr.indexOf(v) === i)
+    .join('\n');
+}
+
 async function execInCodespace(codespace, remoteCmd) {
   return execFileAsync(
     'gh',
@@ -199,7 +207,7 @@ app.get('/api/git/status', async (req, res) => {
   } catch (err) {
     res.status(500).json({
       error: 'Failed to read git status from Codespace.',
-      details: err.stderr || err.message
+      details: formatExecError(err)
     });
   }
 });
@@ -212,15 +220,15 @@ app.post('/api/git/pull', async (req, res) => {
   }
 
   const targetDir = getTargetDir(repo);
-  const remoteCmd = `{ cd "${targetDir}" 2>/dev/null || cd /workspaces; } && git pull --ff-only`;
+  const remoteCmd = `{ cd "${targetDir}" 2>/dev/null || cd /workspaces; } && git pull --ff-only 2>&1`;
 
   try {
     const { stdout, stderr } = await execInCodespace(codespace, remoteCmd);
-    res.json({ output: (stdout || stderr || 'Already up to date.').trim() });
+    res.json({ output: [stdout, stderr].filter(Boolean).join('\n').trim() || 'Already up to date.' });
   } catch (err) {
     res.status(500).json({
       error: 'Git pull failed.',
-      details: (err.stderr || err.stdout || err.message).trim()
+      details: formatExecError(err)
     });
   }
 });
@@ -239,9 +247,11 @@ app.post('/api/git/push', async (req, res) => {
   const remoteCmd = [
     `{ cd "${targetDir}" 2>/dev/null || cd /workspaces; }`,
     `COMMIT_MSG=$(echo "${msgB64}" | base64 -d)`,
-    `git add -A`,
-    `if ! git diff --cached --quiet; then git commit -m "$COMMIT_MSG"; else echo "No new changes to commit."; fi`,
-    `{ git push 2>&1 || git push -u origin HEAD 2>&1; }`
+    `GIT_USER=$(git config user.name || echo "\${GITHUB_USER:-Codespace AGY}")`,
+    `GIT_EMAIL=$(git config user.email || echo "\${GITHUB_USER:-agy}@users.noreply.github.com")`,
+    `git add -A 2>&1`,
+    `if ! git diff --cached --quiet; then git -c user.name="$GIT_USER" -c user.email="$GIT_EMAIL" commit -m "$COMMIT_MSG" 2>&1; else echo "No new changes to commit."; fi`,
+    `if git rev-parse --abbrev-ref --symbolic-full-name @{u} >/dev/null 2>&1; then git push 2>&1; else git push -u origin HEAD 2>&1; fi`
   ].join(' && ');
 
   try {
@@ -250,7 +260,7 @@ app.post('/api/git/push', async (req, res) => {
   } catch (err) {
     res.status(500).json({
       error: 'Git commit/push failed.',
-      details: (err.stderr || err.stdout || err.message).trim()
+      details: formatExecError(err)
     });
   }
 });
