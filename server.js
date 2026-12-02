@@ -49,6 +49,13 @@ app.get('/api/codespaces', async (req, res) => {
   }
 });
 
+function getGitAuthFlags() {
+  const ghToken = process.env.GH_TOKEN || '';
+  if (!ghToken) return '';
+  const b64 = Buffer.from(`x-access-token:${ghToken}`, 'utf8').toString('base64');
+  return `-c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${b64}"`;
+}
+
 function getTargetDir(repo) {
   const repoFolder = repo ? repo.split('/').pop().replace(/[^a-zA-Z0-9._-]/g, '') : '';
   return repoFolder ? `/workspaces/${repoFolder}` : '/workspaces';
@@ -115,7 +122,7 @@ app.get('/api/run', (req, res) => {
 
   if (pull === 'true') {
     cmdParts.push(
-      `if [ -d .git ]; then echo "[git] Pulling latest changes..." && git pull --ff-only 2>&1 || echo "[git] Pull skipped (local changes or diverged branch)"; fi`
+      `if [ -d .git ]; then echo "[git] Pulling latest changes..." && { GIT_TERMINAL_PROMPT=0 git pull --rebase --autostash 2>&1 || { git rebase --abort >/dev/null 2>&1; echo "[git] Pull skipped (conflict or auth issue)"; }; }; fi`
     );
   }
 
@@ -226,7 +233,11 @@ app.post('/api/git/pull', async (req, res) => {
   }
 
   const targetDir = getTargetDir(repo);
-  const remoteCmd = `{ cd "${targetDir}" 2>/dev/null || cd /workspaces; } && git pull --ff-only 2>&1`;
+  const authFlags = getGitAuthFlags();
+  const pullCmd = authFlags
+    ? `GIT_TERMINAL_PROMPT=0 git pull --rebase --autostash 2>&1 || { git rebase --abort >/dev/null 2>&1; GIT_TERMINAL_PROMPT=0 git ${authFlags} pull --rebase --autostash 2>&1; }`
+    : `GIT_TERMINAL_PROMPT=0 git pull --rebase --autostash 2>&1`;
+  const remoteCmd = `{ cd "${targetDir}" 2>/dev/null || cd /workspaces; } && { ${pullCmd} || { git rebase --abort >/dev/null 2>&1; exit 1; }; }`;
 
   try {
     const { stdout, stderr } = await execInCodespace(codespace, remoteCmd);
@@ -250,10 +261,7 @@ app.post('/api/git/push', async (req, res) => {
   const commitMsg = (message && message.trim()) || 'Update via agy';
   const msgB64 = Buffer.from(commitMsg, 'utf8').toString('base64');
 
-  const ghToken = process.env.GH_TOKEN || '';
-  const pushFlags = ghToken
-    ? `-c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${Buffer.from(`x-access-token:${ghToken}`, 'utf8').toString('base64')}"`
-    : '';
+  const pushFlags = getGitAuthFlags();
 
   const pushCmd = pushFlags
     ? `if git rev-parse --abbrev-ref --symbolic-full-name @{u} >/dev/null 2>&1; then GIT_TERMINAL_PROMPT=0 git push 2>&1 || GIT_TERMINAL_PROMPT=0 git ${pushFlags} push 2>&1; else GIT_TERMINAL_PROMPT=0 git push -u origin HEAD 2>&1 || GIT_TERMINAL_PROMPT=0 git ${pushFlags} push -u origin HEAD 2>&1; fi`
